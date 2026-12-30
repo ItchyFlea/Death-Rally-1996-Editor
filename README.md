@@ -4,6 +4,8 @@ An editor for the tracks and menu pictures of **Death Rally** (the free Windows 
 
 This is an unofficial fan project. It is not affiliated with or endorsed by the game's creators or publishers. You need your own copy of the game.
 
+**[🚀 LAUNCH THE ONLINE EDITOR](https://itchyflea.github.io/Death-Rally-1996-Editor/)**
+
 ## Contents
 
 - [What you can change](#what-you-can-change)
