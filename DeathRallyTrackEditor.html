@@ -1,0 +1,761 @@
+<!doctype html>
+<meta charset="utf-8"><title>Death Rally track editor</title>
+<style>
+:root{color-scheme:dark;--bg:#1b1512;--panel:#2a211c;--ink:#f1e6da;--line:#57453a;--go:#f2b705;--bad:#ff5a3c}
+*{box-sizing:border-box}html,body{height:100%;margin:0}
+body{display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font:14px "Trebuchet MS",sans-serif}
+header,#side{background:var(--panel)}
+header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;padding:8px 12px;border-bottom:3px solid var(--go)}
+h1{font:italic 900 20px Impact,"Arial Black",sans-serif;margin:0}
+main{flex:1;display:flex;min-height:0}
+#side{width:250px;padding:10px;overflow:auto}#side>*{margin-bottom:12px}
+#view{flex:1;overflow:auto}canvas{image-rendering:pixelated;display:block}#stack{position:relative;width:max-content}#marks,#scenery{position:absolute;left:0;top:0;pointer-events:none}
+button,select{background:var(--bg);color:var(--ink);border:1px solid var(--line);padding:5px 9px;font:inherit}
+button[aria-pressed=true]{background:var(--go);color:#000}button:disabled{opacity:.4}
+label{display:block}input[type=range]{width:100%}
+#pal{width:224px;height:224px;cursor:crosshair}
+meter{width:180px}#msg.bad{color:var(--bad)}
+</style>
+<header>
+ <h1>Death Rally track editor</h1>
+ <strong id="name" style="color:var(--go);font-size:17px"></strong>
+ <label>Open <input type="file" id="file" accept=".bpa,.BPA,.drproj" title="A project, a track, or MENU.BPA"></label>
+ <select id="which" aria-label="Menu picture" hidden></select>
+ <button id="undo" disabled>Undo</button>
+ <button id="save" disabled>Export to game</button>
+ <button id="proj" disabled>Save project</button>
+ <meter id="meter" min="0" max="1" value="0"></meter>
+ <span id="msg" role="status">Open TR0.BPA to TR9.BPA, or MENU.BPA for menu pictures. Keep the originals.</span>
+</header>
+<main>
+<div id="side">
+ <div id="tools">
+  <button data-t="art" aria-pressed="true">Paint</button>
+  <button data-t="terrain">Terrain</button>
+  <button data-t="clone">Clone</button>
+  <button data-t="smooth">Smooth</button>
+  <button data-t="objects">Objects</button>
+  <button data-t="move">Move layer</button>
+  <button data-t="line">AI line</button>
+  <button data-t="speed">AI speed</button>
+  <button data-t="obj3d">3D objects</button>
+ </div>
+ <div id="lineopts" hidden>
+  <p>Drag a dot to bend the line. Click the line to add a dot; right-click a dot to delete it.</p>
+  <label><input type="checkbox" id="hold" checked> Drivers stay on my line when boosting</label>
+  <button id="reset">Reset line</button>
+  <p>Drag the white square to move the finish line. Changed the route? Re-cut the zones so laps count.</p>
+  <button id="recut">Re-cut zones along my line</button>
+  <button id="grid">Line cars up behind the finish</button>
+ </div>
+ <div id="speedopts" hidden>
+  <p>Click a zone on the track. These change computer drivers only.</p>
+  <strong id="zname">No zone picked</strong>
+  <label>Top speed <span id="spdOut"></span><input type="range" id="spd" min="0.2" max="1.2" step="0.01"></label>
+  <label>Turning <span id="trnOut"></span><input type="range" id="trn" min="0.5" max="1.5" step="0.01"></label>
+  <button id="allz">Use for all zones</button>
+ </div>
+ <div id="objopts" hidden>
+  <p>Click a pit, wall or tree and drag it. Shadows stay where they were.</p>
+  <button id="dup">Copy</button> <button id="del">Delete</button>
+ </div>
+ <label>Import an image (PNG) <input type="file" id="import" accept="image/*"></label>
+ <div id="layer" hidden>
+  <label>Layer <select id="layers"></select></label>
+  <label>Size % <input type="number" id="scale" min="5" max="400" style="width:70px"></label>
+  <label>Terrain under it <select id="lterr"><option value="0">Unchanged</option><option value="15">Road</option><option value="3">Solid</option><option value="11">Turbo</option><option value="5">Rough</option></select></label>
+  <button id="turn">Rotate 90°</button> <button id="remove">Remove</button>
+ </div>
+ <label>Brush size <span id="sizeOut">8</span><input type="range" id="size" min="1" max="60" value="8"></label>
+ <label>Terrain type<br><select id="terr">
+  <option value="15">Road</option><option value="3">Solid</option><option value="11">Turbo</option>
+  <option value="5">Rough (5)</option><option value="6">Very slow (6)</option><option value="7">Slightly slow (7)</option><option value="13">Spin (13)</option>
+ </select></label>
+ <div>Paint colour<canvas id="pal" width="16" height="16"></canvas></div>
+ <label><input type="checkbox" id="over"> Show terrain colours</label>
+ <label><input type="checkbox" id="objs"> Show starts, pickups and spectators</label>
+ <label><input type="checkbox" id="show3d"> Show 3D scenery</label>
+ <label><input type="checkbox" id="rev"> Show reversed direction</label>
+ <label>Zoom <select id="zoom"><option>1</option><option selected>2</option><option>3</option><option>4</option><option>6</option></select></label>
+ <p>Right-click picks a colour. With Clone, Shift-click sets what to copy (art and terrain). Smooth removes speckle to free space. With Objects, drag a green circle (start, 4) or its pointer to turn the car, a blue square (pickup, 16) or pink circle (spectator, 20). 3D scenery is view only, and drawn as seen from directly above.</p>
+</div>
+<div id="view"><div id="stack"><canvas id="map"></canvas><canvas id="scenery"></canvas><canvas id="marks"></canvas></div></div>
+</main>
+<script>
+//CORE
+const SIZES=[337303,321394,294365,345851,260466,431992,359368,417431,253202,427555];
+const HEAD=4+255*17;
+const NAMES=['The Arena','Suburbia','Downtown','Utopia','Rock Zone','Snake Alley','Oasis','Velodrome','Holocaust','Bogota'];
+const REVERSED=['','West End','Newark','Complex','Hell Mountain','Desert Run','Palm Side','Eidolon','Toxic Dump','Borneo'];
+const ror=b=>((b>>3)|(b<<5))&255, rol=b=>((b<<3)|(b>>5))&255;
+function parseBPA(d){
+  const v=new DataView(d.buffer,d.byteOffset),n=v.getUint32(0,true),files=[];let off=HEAD;
+  for(let i=0;i<n;i++){
+    let name='';
+    for(let j=0;j<13;j++){const b=d[4+i*17+j],c=(b-(0x75-3*j))&255;if(!b||!c)break;name+=String.fromCharCode(c)}
+    const size=v.getUint32(4+i*17+13,true);
+    files.push({name,data:d.slice(off,off+size)});off+=size;
+  }
+  return files;
+}
+function unpack(src){
+  const out=[],pre=new Int32Array(4096),last=new Uint8Array(4096),st=[];
+  let acc=0,n=0,p=0,w=9,next=258,prev=-1,first=0;
+  for(;;){
+    while(n<w){if(p>=src.length)return Uint8Array.from(out);acc|=src[p++]<<n;n+=8}
+    const c=acc&((1<<w)-1);acc>>>=w;n-=w;
+    if(c===256)break;
+    if(c===257){w=9;next=258;prev=-1;continue}
+    let k=c;
+    if(c===next&&prev>=0){st.push(first);k=prev}
+    while(k>255){st.push(last[k]);k=pre[k]}
+    first=k;st.push(k);
+    while(st.length)out.push(ror(st.pop()));
+    if(prev>=0){if(next<4096){pre[next]=prev;last[next]=first;next++}if(next>=(1<<w)&&w<12)w++}
+    prev=c;
+  }
+  return Uint8Array.from(out);
+}
+function pack(raw){
+  const out=[];let acc=0,n=0,w=9,add=258,next=258,first=true,tab=new Map();
+  const put=c=>{acc|=c<<n;n+=w;while(n>=8){out.push(acc&255);acc>>>=8;n-=8}};
+  const code=c=>{put(c);if(!first)next++;first=false;if(next>=(1<<w)&&w<12)w++};
+  put(257);let s=rol(raw[0]);
+  for(let i=1;i<raw.length;i++){
+    const ch=rol(raw[i]),key=s*256+ch,hit=tab.get(key);
+    if(hit!==undefined){s=hit;continue}
+    code(s);tab.set(key,add++);s=ch;
+    if(next===4096){put(257);tab=new Map();add=next=258;first=true;w=9}
+  }
+  code(s);put(256);if(n)out.push(acc&255);
+  return Uint8Array.from(out);
+}
+function buildBPA(orig,files){
+  const total=HEAD+files.reduce((a,f)=>a+f.data.length,0);
+  const out=new Uint8Array(Math.max(total,orig.length));
+  out.set(orig.subarray(0,HEAD));
+  const v=new DataView(out.buffer);let off=HEAD;
+  files.forEach((f,i)=>{v.setUint32(4+i*17+13,f.data.length,true);out.set(f.data,off);off+=f.data.length});
+  return {out,total};
+}
+//UI
+const $=id=>document.getElementById(id),map=$('map'),ctx=map.getContext('2d');
+let T=null,S=null,tool='art',colour=1,src=null,offset=null,held=null,drag=null,dot=-1,drawing=false,from,timer;
+const TINT={1:[255,0,0],2:[255,0,0],3:[255,40,40],5:[255,140,0],6:[180,0,255],7:[90,90,255],10:[255,150,220],11:[255,255,0],12:[160,200,255],13:[0,255,255]};
+const MENUSIZE=3168933,PREVIEWS=[...NAMES.slice(1),...REVERSED.slice(1),NAMES[0]];
+// every editable picture in MENU.BPA: file, size, and where it starts inside that file. Add new ones at the end (projects store the index)
+const item=(group,label,file,w,h,at=0)=>({group,label,file:file+'.BPK',w,h,at});
+const two=i=>String(i).padStart(2,'0');
+const ITEMS=[
+  ...PREVIEWS.map((n,i)=>item('Track previews',n,'TSHAPE'+two(i+1),360,274)),
+  ...Array.from({length:20},(_,i)=>item('Race select pictures',PREVIEWS[i]&&i<18?PREVIEWS[i]:i===18?'Clear selection':'Accept selection','TRSNAP2M',128,112,i*128*112)),
+  ...Array.from({length:20},(_,i)=>item('Driver faces','Face '+(i+1),'FACE'+two(i+1),64,64)),item('Driver faces','Player helmet','FACEXX',64,64),
+  item('Sponsors and dealers','Reaper','REAPER_X',104,128),item('Sponsors and dealers','Shadowy sponsor','DRUGDEAL',104,128),item('Sponsors and dealers','Suited sponsor','SPONS1B',104,128),
+  item('Sponsors and dealers','Masked sponsor','EVENT_2',104,128),item('Sponsors and dealers','Dealer X','DEALER1A',96,96),item('Sponsors and dealers','Loanshark','DEALER2B',96,96),
+];
+const whole=name=>(T.whole||(T.whole={}))[name]||(T.whole[name]=unpack(file(name).data));
+const say=(t,bad)=>{$('msg').textContent=t;$('msg').className=bad?'bad':''};
+const file=s=>T.files.find(f=>f.name.endsWith(s));
+const same=(a,b)=>a.every((v,i)=>v===b[i]);
+const rev=()=>$('rev').checked;
+const slot=(img,terr,w,h)=>({img,terr,w,h,orig:img.slice(),oterr:terr.slice(),layers:[],undo:[],dirty:false});
+
+function openBytes(bytes){
+    const files=parseBPA(bytes);
+    T={bytes,files,slots:{}};zone=0;sel=-1;sceVer++;
+    const m=files[0].name.match(/^TR(\d)-/);
+    T.menu=!m&&!!file('TSHAPE15.BPK');
+    if(!m&&!T.menu)throw 0;
+    $('rev').checked=false;
+    if(T.menu){
+      T.pals=[file('MENU.PAL').data,file('MENU.PAL').data];
+      T.screen=new Set(unpack(file('MENUBG5.BPK').data));
+      $('which').innerHTML=[...new Set(ITEMS.map(x=>x.group))].map(g=>`<optgroup label="${g}">`+ITEMS.map((x,i)=>x.group===g?`<option value="${i}">${x.label}</option>`:'').join('')+'</optgroup>').join('');
+      pick(0);
+    }else{
+      T.k=+m[1];
+      T.ima=unpack(file('IMA.BPK').data);T.mas=unpack(file('MAS.BPK').data);
+      const d=new DataView(T.ima.buffer),w=d.getUint16(4,true),h=d.getUint16(6,true);
+      const normal=T.ima.subarray(10,778),flip=file('FLIP.PAL');
+      T.pals=[normal,flip?flip.data:normal];T.noflip=!flip;
+      T.infData=file('INF.BIN').data.slice();T.inf=new DataView(T.infData.buffer);
+      T.slots[0]=slot(T.ima.slice(778),T.mas.slice(778),w,h);
+      show(T.slots[0]);
+    }
+    $('which').hidden=!T.menu;$('rev').disabled=T.menu||T.noflip;
+    for(const b of $('tools').children)b.disabled=T.menu&&['terrain','objects','line','speed','obj3d'].includes(b.dataset.t);
+    setTool(T.menu&&['terrain','objects','line','speed','obj3d'].includes(tool)?'art':tool);
+    measure();
+    $('proj').disabled=false;
+}
+// project file: gzipped JSON holding the file you started from and everything you changed since
+let changed=false,warned=false;
+const b64=a=>{let t='';for(let i=0;i<a.length;i+=32768)t+=String.fromCharCode.apply(null,a.subarray(i,i+32768));return btoa(t)};
+const un64=t=>Uint8Array.from(atob(t),c=>c.charCodeAt(0));
+const gz=(data,Kind)=>new Response(new Blob([data]).stream().pipeThrough(new Kind('gzip'))).arrayBuffer();
+const layerOut=l=>{const c=document.createElement('canvas');c.width=l.image.width;c.height=l.image.height;c.getContext('2d').drawImage(l.image,0,0);
+  return {name:l.name,scale:l.scale,turn:l.turn,terr:l.terr,x:l.x,y:l.y,soft:l.soft&&b64(l.soft),png:c.toDataURL('image/png').split(',')[1]}};
+const download=(data,name)=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data]));a.download=name;a.click()};
+$('proj').onclick=async()=>{
+  if(!T)return;
+  const slots={};for(const i in T.slots){const s=T.slots[i];slots[i]={img:b64(s.img),terr:b64(s.terr),layers:s.layers.map(layerOut)}}
+  const L=T.line,P={app:'dr-editor',v:1,base:b64(T.bytes),slots,which:$('which').value,hold:$('hold').checked,
+    inf:T.infData&&b64(T.infData),drv:T.drv&&b64(T.drv),sce:T.sceEdited?b64(T.sce):null,
+    line:L&&{finish:L.finish,pts:L.pts,V:b64(L.V),ohi:b64(L.ohi),dirty:L.dirty}};
+  const name=(T.menu?'previews':$('name').textContent.replace(/[^\w ]/g,'').trim())+'.drproj';
+  download(await gz(JSON.stringify(P),CompressionStream),name);
+  changed=false;say(`Saved project ${name}.`);
+};
+async function openProject(bytes){
+  const P=JSON.parse(new TextDecoder().decode(await gz(bytes,DecompressionStream)));
+  if(P.app!=='dr-editor'||P.v!==1)throw 0;
+  // decode every picture first, so a damaged project leaves the open one alone
+  for(const i in P.slots)for(const l of P.slots[i].layers)l.image=await createImageBitmap(new Blob([un64(l.png)],{type:'image/png'}));
+  openBytes(un64(P.base));
+  if(P.line){lineData();const L=T.line;L.pts=P.line.pts;L.finish=P.line.finish;L.V=un64(P.line.V);L.ohi=un64(P.line.ohi);L.dirty=P.line.dirty;L.ver++;delete L.key}
+  if(P.inf)T.infData.set(un64(P.inf));
+  if(P.drv)T.drv=un64(P.drv);
+  if(P.sce){T.sce=un64(P.sce);T.sceEdited=true;sceVer++}
+  $('hold').checked=P.hold;
+  for(const i in P.slots){
+    if(T.menu)pick(+i);
+    const d=P.slots[i];S.img.set(un64(d.img));S.terr.set(un64(d.terr));
+    S.layers=d.layers.map(({png,soft,...l})=>{rebuild(l);if(soft)l.soft=un64(soft);return l});S.dirty=true;
+  }
+  if(T.menu){$('which').value=P.which;pick(+P.which)}
+  comp();draw();scenery();list();setTool(tool);measure();
+}
+$('file').onchange=async e=>{
+  const f=e.target.files[0];e.target.value='';if(!f)return;
+  if(changed&&!warned){warned=true;return say('You have unsaved changes. Save the project, or open the file again to discard them.',true)}
+  warned=false;
+  try{
+    const bytes=new Uint8Array(await f.arrayBuffer());
+    if(bytes[0]===31&&bytes[1]===139)await openProject(bytes);else openBytes(bytes);
+    changed=false;
+  }catch(err){console.error(err);T=null;$('save').disabled=$('proj').disabled=true;say('Couldn’t open that file. Choose a project, TR0.BPA to TR9.BPA, or MENU.BPA.',true)}
+};
+addEventListener('error',e=>say('Something went wrong: '+e.message,true));
+addEventListener('beforeunload',e=>{if(changed){e.preventDefault();e.returnValue=''}});
+function pick(i){
+  if(!T.slots[i]){const m=ITEMS[i],img=whole(m.file).slice(m.at,m.at+m.w*m.h);T.slots[i]=slot(img,new Uint8Array(img.length),m.w,m.h)}
+  show(T.slots[i]);
+}
+function show(s){
+  S=s;src=offset=null;map.width=s.w;map.height=s.h;
+  comp();title();zoom();palette();draw();scenery();list();$('undo').disabled=!s.undo.length;
+}
+const title=()=>{$('name').textContent=T.menu?ITEMS[+$('which').value].group:(rev()?REVERSED:NAMES)[T.k]+' (TR'+T.k+')'};
+// the working picture with imported layers on top; layers are only merged into saved files
+function comp(s=S){
+  s.cimg=s.img.slice();s.cterr=s.terr.slice();
+  for(const l of s.layers)for(let y=0;y<l.h;y++)for(let x=0;x<l.w;x++){
+    const X=l.x+x,Y=l.y+y,j=y*l.w+x;
+    if(!l.solid[j]||X<0||Y<0||X>=s.w||Y>=s.h)continue;
+    const i=Y*s.w+X;s.cimg[i]=l.soft&&l.soft[j]&&(x&1)?l.idx[j-1]&&l.solid[j-1]?l.idx[j-1]:l.idx[j]:l.idx[j];
+    if(l.terr)s.cterr[i]=(s.cterr[i]&240)|l.terr;
+  }
+}
+const rgb=i=>{const p=T.pals[+rev()];return [0,1,2].map(c=>p[i*3+c]*255/63)};
+function palette(){
+  const c=$('pal').getContext('2d');
+  for(let i=0;i<256;i++){c.fillStyle=`rgb(${rgb(i)})`;c.fillRect(i%16,i>>4,1,1)}
+  c.fillStyle='#fff';c.fillRect(colour%16+.3,(colour>>4)+.3,.4,.4);
+}
+// palette entries already seen on this screen, so nothing uses a colour the game may change
+function allowed(){
+  const u=new Set(S.orig);
+  if(T.menu)T.screen.forEach(i=>u.add(i));else [6,7,8,9,10,11,12,125,126].forEach(i=>u.add(i));
+  return [...u];
+}
+function rebuild(l){
+  const k=l.scale/100,tw=Math.max(1,Math.round(l.image.width*k)),th=Math.max(1,Math.round(l.image.height*k));
+  const turn=l.turn&3,w=turn&1?th:tw,h=turn&1?tw:th,c=document.createElement('canvas');c.width=w;c.height=h;
+  const g=c.getContext('2d');g.imageSmoothingEnabled=k<1;g.translate(w/2,h/2);g.rotate(turn*Math.PI/2);g.drawImage(l.image,-tw/2,-th/2,tw,th);
+  const d=g.getImageData(0,0,w,h).data,use=allowed(),seen=new Map();
+  delete l.soft;l.w=w;l.h=h;l.idx=new Uint8Array(w*h);l.solid=new Uint8Array(w*h);
+  for(let j=0;j<w*h;j++){
+    if(d[j*4+3]<128)continue;
+    const key=d[j*4]<<16|d[j*4+1]<<8|d[j*4+2];let best=seen.get(key);
+    if(best===undefined){
+      let bd=1e9;
+      for(const i of use){
+        let e=0;for(let n=0;n<3;n++)for(const p of T.pals){const q=p[i*3+n]*255/63-d[j*4+n];e+=q*q*(p===T.pals[0]?1:.25)}
+        if(e<bd){bd=e;best=i}
+      }
+      seen.set(key,best);
+    }
+    l.idx[j]=best;l.solid[j]=1;
+  }
+}
+function remember(){
+  S.undo.push({img:S.img.slice(),terr:S.terr.slice(),layers:S.layers.map(l=>({...l,soft:l.soft&&l.soft.slice()})),sel:S.sel&&S.layers.indexOf(S.sel),inf:T.infData&&T.infData.slice(),drv:T.drv&&T.drv.slice(),line:T.line&&{finish:T.line.finish,pts:T.line.pts.map(q=>[...q]),dirty:T.line.dirty,V:T.line.V,ohi:T.line.ohi.slice(),ver:T.line.ver},sce:T.sce&&T.sce.slice(),sceEdited:T.sceEdited});
+  if(S.undo.length>20)S.undo.shift();
+  $('undo').disabled=false;S.dirty=true;changed=true;warned=false;
+}
+function list(){
+  const l=S.sel=S.layers.includes(S.sel)?S.sel:S.layers[S.layers.length-1];
+  $('layer').hidden=!l;
+  $('layers').innerHTML=S.layers.map((x,i)=>`<option value="${i}"${x===l?' selected':''}>${i+1}. ${x.name.replace(/[<&]/g,'')}</option>`).join('');
+  if(l){$('scale').value=l.scale;$('lterr').value=l.terr;$('lterr').disabled=T.menu}
+}
+const edit=fn=>{const l=S&&S.sel;if(!l)return;remember();fn(l);comp();draw();list();measure()};
+$('import').onchange=async e=>{
+  const f=e.target.files[0];e.target.value='';if(!f||!T)return;
+  try{
+    const image=await createImageBitmap(f),v=$('view'),z=+$('zoom').value;
+    if(image.width>2048||image.height>2048)return say('That image is over 2048 pixels wide or tall. Shrink it first.',true);
+    remember();
+    const l={name:f.name,image,scale:100,turn:rev()?2:0,terr:0,x:0,y:0};rebuild(l);
+    if(l.w<S.w||l.h<S.h){
+      let cx=(v.scrollLeft+Math.min(v.clientWidth,S.w*z)/2)/z,cy=(v.scrollTop+Math.min(v.clientHeight,S.h*z)/2)/z;
+      if(rev()){cx=S.w-cx;cy=S.h-cy}
+      l.x=Math.round(cx-l.w/2);l.y=Math.round(cy-l.h/2);
+    }
+    S.layers.push(l);S.sel=l;setTool('move');comp();draw();list();measure();
+  }catch(err){say('Couldn’t read that image. Try a PNG.',true)}
+};
+// SCE: object count, 3152-byte objects, texture count, 44-byte texture records, texture pixels
+function scenery(){
+  const c=$('scenery'),g=c.getContext('2d');c.width=S.w;c.height=S.h;
+  if(T.menu||!$('show3d').checked)return;
+  const d=T.sce||(T.sce=unpack(file('SCE.BPK').data)),v=new DataView(d.buffer);
+  const N=d[0],base=1+3152*N,count=d[base],recs=base+1,pix=recs+44*count;
+  const tex=many(count,i=>many(11,k=>v.getInt32(recs+44*i+4*k,true)));
+  if(rev()){g.translate(S.w,S.h);g.rotate(Math.PI)}
+  for(let i=0;i<N;i++){
+    const id=v.getInt32(1+3152*(N-1-i)+4*787,true),o=k=>v.getInt32(1+3152*id+4*k,true);
+    const point=j=>{const z=Math.max(o(152+j),1);return [o(631)+(256*o(2+j)/z+128)/256,o(632)+(256*o(77+j)/z+128)/256]};
+    for(let n=0;n<o(1);n++){
+      const P=[231,331,431].map(k=>point(o(k+n))),col=o(531+n),e=col-128;
+      if((P[1][0]-P[0][0])*(P[2][1]-P[0][1])-(P[1][1]-P[0][1])*(P[2][0]-P[0][0])<=0&&e!==0&&e!==10){
+        g.fillStyle=e>=1&&e<=3?`rgba(0,0,0,${[.24,.35,.47][e-1]})`:`rgb(${rgb(col&255)})`;
+        g.beginPath();P.forEach(p=>g.lineTo(p[0],p[1]));g.closePath();g.fill();if(!(e>=1&&e<=3)){g.strokeStyle=g.fillStyle;g.lineWidth=1;g.stroke()}
+      }
+      for(const [tw,th,off,X,Y,scale,,,,obj,poly] of tex){
+        if(obj!==id||poly!==n||scale<=0)continue;
+        const t=document.createElement('canvas');t.width=tw;t.height=th;
+        const tg=t.getContext('2d'),im=tg.createImageData(tw,th);
+        for(let j=0;j<tw*th;j++){const q=d[pix+off+j];if(q){im.data.set(rgb(q),j*4);im.data[j*4+3]=255}}
+        tg.putImageData(im,0,0);
+        g.drawImage(t,Math.floor((X+tw*scale/2)/256)-Math.floor(tw/2),Math.floor((Y+th*scale/2)/256)-Math.floor(th/2));
+      }
+    }
+  }
+}
+// AI line: LR1 (quarter size) holds 8 on the line, one step per 8 px, rising to the driver's right
+function lineData(){
+  if(T.line)return;
+  const L=unpack(file('LR1.BPK').data),V=unpack(file('VAI.BPK').data),o=file('OHI.DAT').data.slice();
+  const w=S.w>>2,h=S.h>>2;
+  T.line={L,V,V0:V,ver:0,w,h,n:T.inf.getInt32(8,true),ohi:o,dirty:false};
+  T.line.pts=T.line.home=trace();
+}
+function trace(){
+  const {L,V,w,h,n}=T.line;let a=Float32Array.from(L.subarray(778)),b=a.slice();
+  for(let pass=0;pass<2;pass++){for(let y=1;y<h-1;y++)for(let x=1;x<w-1;x++){let s=0;for(let j=-1;j<2;j++)for(let i=-1;i<2;i++)s+=a[(y+j)*w+x+i];b[y*w+x]=s/9}a.set(b)}
+  const val=(x,y)=>{x=Math.max(0,Math.min(w-1.001,x/4-.5));y=Math.max(0,Math.min(h-1.001,y/4-.5));const i=x|0,j=y|0,u=x-i,v=y-j,k=j*w+i;
+    return (a[k]*(1-u)+a[k+1]*u)*(1-v)+(a[k+w]*(1-u)+a[k+w+1]*u)*v};
+  const grad=(x,y)=>[(val(x+6,y)-val(x-6,y))/12,(val(x,y+6)-val(x,y-6))/12];
+  const snap=p=>{for(let k=0;k<4;k++){const g=grad(...p),m=g[0]**2+g[1]**2;if(m<1e-5)break;
+    let s=(8-val(...p))/m;s=Math.max(-6/Math.sqrt(m),Math.min(6/Math.sqrt(m),s));p=[p[0]+g[0]*s,p[1]+g[1]*s]}return p};
+  // start from a start-grid position
+  let p=snap([getI(3),getI(4)]);const path=[p];let t=null;
+  for(let k=0;k<3000;k++){
+    const g=grad(...p),m=Math.hypot(...g)||1;let d=[g[1]/m,-g[0]/m];
+    if(t){d=[d[0]*.7+t[0]*.3,d[1]*.7+t[1]*.3];const q=Math.hypot(...d)||1;d=[d[0]/q,d[1]/q]}
+    t=d;p=snap([p[0]+d[0]*6,p[1]+d[1]*6]);
+    if(k>40&&Math.hypot(p[0]-path[0][0],p[1]-path[0][1])<9){path.closed=true;break}
+    path.push(p);
+  }
+  const zones=new Set(path.map(([x,y])=>V[778+(y>>2)*w+(x>>2)]).filter(z=>z));
+  T.line.traced=path.closed&&zones.size>=n-1;
+  // keep only the dots needed to hold the shape
+  const keep=new Set([0,path.length>>1]);
+  const split=(i,j)=>{const A=path[i%path.length],B=path[j%path.length],dx=B[0]-A[0],dy=B[1]-A[1],len=Math.hypot(dx,dy)||1;let far=0,at=-1;
+    for(let k=i+1;k<j;k++){const P=path[k],d=Math.abs((P[0]-A[0])*dy-(P[1]-A[1])*dx)/len;if(d>far){far=d;at=k}}
+    if(far>7||(j-i)*6>260){if(at<0||(j-i)*6>260&&far<=7)at=(i+j)>>1;keep.add(at);split(i,at);split(at,j)}};
+  split(0,path.length>>1);split(path.length>>1,path.length);
+  return [...keep].sort((x,y)=>x-y).map(i=>path[i].map(Math.round));
+}
+function spline(pts){
+  const out=[],n=pts.length;
+  for(let i=0;i<n;i++){
+    const [a,b,c,d]=[-1,0,1,2].map(k=>pts[(i+k+n)%n]);
+    const knot=(p,q)=>Math.sqrt(Math.hypot(q[0]-p[0],q[1]-p[1]))||1e-3;
+    const t1=knot(a,b),t2=t1+knot(b,c),t3=t2+knot(c,d),steps=Math.max(2,Math.ceil(Math.hypot(c[0]-b[0],c[1]-b[1])/5));
+    for(let s=0;s<steps;s++){
+      const t=t1+(t2-t1)*s/steps,mix=(p,q,u,v)=>[0,1].map(k=>p[k]+(q[k]-p[k])*(t-u)/(v-u));
+      const A=mix(a,b,0,t1),B=mix(b,c,t1,t2),C=mix(c,d,t2,t3),P=mix(A,B,0,t2),Q=mix(B,C,t1,t3),r=mix(P,Q,t1,t2);
+      r.seg=i;out.push(r);
+    }
+  }
+  return out;
+}
+// rebuild the map around the dots; the original zones keep crossing or neighbouring sections apart
+function build(){
+  const {L,V,w,h,n,pts}=T.line,line=spline(pts),m=line.length;
+  const zoneAt=([x,y])=>V[778+Math.max(0,Math.min(h-1,y>>2))*w+Math.max(0,Math.min(w-1,x>>2))];
+  const zs=line.map(zoneAt);let last=zs.find(z=>z)||1;
+  for(let i=0;i<m;i++)last=zs[i]=zs[i]||last;
+  const near=Array.from({length:n+1},(_,z)=>z?[...line.keys()].filter(i=>[0,1,n-1].includes((zs[i]-z+n)%n)):[...line.keys()]);
+  const L2=L.slice(),V2=V.slice();
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+    const px=x*4+2,py=y*4+2,k=778+y*w+x;
+    const closest=list=>{let best=1e12,at=0;for(const i of list){const q=line[i],e=(q[0]-px)**2+(q[1]-py)**2;if(e<best){best=e;at=i}}return [best,at]};
+    let [e,i]=closest(near[V[k]]||near[0]);
+    if(e>300*300||e===1e12)[e,i]=closest(near[0]);
+    const q=line[i],a=line[(i+m-1)%m],b=line[(i+1)%m],side=(b[0]-a[0])*(py-q[1])-(b[1]-a[1])*(px-q[0]);
+    L2[k]=Math.max(0,Math.min(15,Math.round(8+(side<0?-1:1)*Math.sqrt(e)/8)));
+    if(!V[k]&&e<60*60)V2[k]=zs[i];
+  }
+  // laps only count if the zones are met in order
+  const order=line.map(p=>V2[778+(Math.max(0,p[1])>>2)*w+(Math.max(0,p[0])>>2)]).filter(z=>z);
+  const skips=order.filter((z,i)=>{const prev=order[(i+order.length-1)%order.length];return z!==prev&&z!==prev%n+1&&prev!==z%n+1}).length;
+  const ohi=T.line.ohi.slice();
+  if($('hold').checked){const d=new DataView(ohi.buffer);for(let z=1;z<=n;z++)d.setInt32(z*4,8,true)}
+  return {L2,V2,ohi,skips:skips||new Set(order).size<n};
+}
+function lineFiles(){
+  if(!T.line||!T.line.dirty)return {};
+  const key=JSON.stringify(T.line.pts)+$('hold').checked+T.line.ver;
+  if(T.line.key!==key){const r=build();T.line.key=key;T.line.skips=r.skips;T.line.files={'LR1.BPK':pack(r.L2),'VAI.BPK':pack(r.V2),'OHI.DAT':r.ohi}}
+  return T.line.files;
+}
+function drawLine(g,flip){
+  const p=spline(T.line.pts);g.lineWidth=2;g.strokeStyle='#4dffea';g.beginPath();
+  for(const q of p)g.lineTo(...flip(...q));
+  g.closePath();g.stroke();
+  g.fillStyle='#4dffea';
+  for(let i=20;i<p.length;i+=40){const a=flip(...p[i-1]),b=flip(...p[i]),t=Math.atan2(b[1]-a[1],b[0]-a[0]);
+    g.save();g.translate(...b);g.rotate(t);g.beginPath();g.moveTo(9,0);g.lineTo(-5,-7);g.lineTo(-5,7);g.fill();g.restore()}
+  g.strokeStyle='#000';g.fillStyle='#fff';
+
+  {const f=onLine(),[px,py]=flip(...f.p),[hx,hy]=flip(...handle()),ux=(hx-px)/40,uy=(hy-py)/40;
+    for(let k=-5;k<5;k++)for(let j=0;j<2;j++){g.fillStyle=(k+j)&1?'#000':'#fff';const cx=px+ux*k*7+uy*(j-.5)*7,cy=py+uy*k*7-ux*(j-.5)*7;g.fillRect(cx-3.5,cy-3.5,7,7)}
+    g.fillStyle='#fff';g.fillRect(hx-7,hy-7,14,14);g.strokeRect(hx-7,hy-7,14,14)}
+  for(const q of T.line.pts){const [x,y]=flip(...q);g.beginPath();g.arc(x,y,5,0,7);g.fill();g.stroke()}
+}
+function linePress(x,y,e){
+  const z=+$('zoom').value,pts=T.line.pts,dist=q=>Math.hypot(q[0]-x,q[1]-y)*z;
+  if(e.button===0&&dist(handle())<11){remember();T.line.finish=onLine().p;dot=-2;return true}
+  let i=pts.findIndex(q=>dist(q)<9);
+  if(i>=0&&(e.button===2||e.shiftKey)){if(pts.length>4){remember();pts.splice(i,1);T.line.dirty=true;marks();measure()}return false}
+  if(e.button!==0)return false;
+  if(i<0){const q=spline(pts).reduce((a,b)=>dist(b)<dist(a)?b:a);if(dist(q)>9)return false;remember();i=q.seg+1;pts.splice(i,0,[x,y])}
+  else remember();
+  dot=i;return true;
+}
+// DRV: per zone, a top speed multiplier at [zone] and a turning multiplier at [256+zone]
+let zone=0;
+const drv=()=>new DataView((T.drv||(T.drv=file('DRV.DAT').data.slice())).buffer);
+const mult=(z,turn)=>drv().getFloat32((turn?256+z:z)*4,true);
+function zonePanel(){
+  $('zname').textContent=zone?'Zone '+zone+' of '+T.line.n:'No zone picked';
+  for(const [id,turn] of [['spd',0],['trn',1]]){$(id).disabled=!zone;if(zone){$(id).value=mult(zone,turn);$(id+'Out').textContent=mult(zone,turn).toFixed(2)}else $(id+'Out').textContent=''}
+  $('allz').disabled=!zone;
+}
+function drawZones(g,flip){
+  const {V,w,h,n}=T.line,c=document.createElement('canvas');c.width=w;c.height=h;
+  const cg=c.getContext('2d'),im=cg.createImageData(w,h),sum=many(n+1,()=>[0,0,0]);
+  for(let i=0;i<w*h;i++){
+    const z=V[778+i];if(!z||z>n)continue;
+    const slow=Math.max(0,Math.min(1,(1-mult(z,0))*2));
+    im.data.set([255*slow,255*(1-slow),z%2?255:80,z===zone?190:90],(rev()?w*h-1-i:i)*4);
+    sum[z][0]+=i%w;sum[z][1]+=i/w|0;sum[z][2]++;
+  }
+  cg.putImageData(im,0,0);g.imageSmoothingEnabled=false;g.drawImage(c,0,0,g.canvas.width,g.canvas.height);
+  g.font='bold 13px sans-serif';g.textAlign='center';g.lineWidth=3;g.strokeStyle='#000';g.fillStyle='#fff';
+  sum.forEach(([x,y,k],z)=>{if(!k)return;const [X,Y]=flip(x/k*4,y/k*4),t=z+': '+mult(z,0).toFixed(2);g.strokeText(t,X,Y);g.fillText(t,X,Y)});
+}
+// start direction: 96 steps to a circle, 0 faces up, 24 left
+const nose=o=>{const [x,y]=centre(o),a=getI(o.at+2)*Math.PI/48,r=34/$('zoom').value;return [x-Math.sin(a)*r,y-Math.cos(a)*r]};
+let aim=null;
+// lap rule: zones are entered in order 1..n, and zone n is a short strip starting at the finish line
+function finish(){
+  if(T.line.finish)return T.line.finish;
+  const {V0,w,h,n}=T.line;let sx=0,sy=0,c=0;
+  for(let y=1;y<h-1;y++)for(let x=1;x<w-1;x++){const k=778+y*w+x;if(V0[k]===n&&[1,-1,w,-w].some(d=>V0[k+d]===n-1)){sx+=x*4+2;sy+=y*4+2;c++}}
+  return c?[sx/c,sy/c]:[getI(3),getI(4)];
+}
+// the finish snapped to the line, with the line's direction there
+function onLine(){
+  const L=spline(T.line.pts),[fx,fy]=finish(),d=q=>(q[0]-fx)**2+(q[1]-fy)**2;
+  let i=0;L.forEach((q,k)=>{if(d(q)<d(L[i]))i=k});
+  const a=L[(i+L.length-2)%L.length],b=L[(i+2)%L.length],m=Math.hypot(b[0]-a[0],b[1]-a[1])||1;
+  return {L,i,p:L[i],t:[(b[0]-a[0])/m,(b[1]-a[1])/m]};
+}
+const handle=()=>{const {p,t}=onLine(),r=40/$('zoom').value;return [p[0]-t[1]*r,p[1]+t[0]*r]};
+function grid(){
+  const {L,i}=onLine();let k=i,gone=0;
+  [50,85,120,155].forEach((back,n)=>{
+    while(gone<back){const j=(k+L.length-1)%L.length;gone+=Math.hypot(L[k][0]-L[j][0],L[k][1]-L[j][1]);k=j}
+    const a=L[(k+L.length-2)%L.length],b=L[(k+2)%L.length],m=Math.hypot(b[0]-a[0],b[1]-a[1])||1,dx=(b[0]-a[0])/m,dy=(b[1]-a[1])/m,side=n%2?18:-18;
+    setI(3+n*3,Math.round(L[k][0]-dy*side));setI(4+n*3,Math.round(L[k][1]+dx*side));setI(5+n*3,(Math.round(Math.atan2(-dx,-dy)*48/Math.PI)+96)%96);
+  });
+}
+function recut(){
+  const {V0,V,w,h,n,pts}=T.line,line=spline(pts),m=line.length;
+  const len=[0];for(let i=1;i<=m;i++)len[i]=len[i-1]+Math.hypot(line[i%m][0]-line[i-1][0],line[i%m][1]-line[i-1][1]);
+  const [fx,fy]=finish();
+  let a=0,best=1e12;line.forEach((q,i)=>{const d=(q[0]-fx)**2+(q[1]-fy)**2;if(d<best){best=d;a=i}});
+  const total=len[m],strip=32,zone=line.map((q,i)=>{const d=(len[i]-len[a]+total)%total;return d<strip?n:1+Math.min(n-2,Math.floor((d-strip)/(total-strip)*(n-1)))});
+  const N=V.slice();
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+    let near=110*110,z=0;
+    for(let i=0;i<m;i++){const d=(line[i][0]-x*4-2)**2+(line[i][1]-y*4-2)**2;if(d<near){near=d;z=zone[i]}}
+    N[778+y*w+x]=z;
+  }
+  const od=new DataView(drv().buffer.slice(0)),oo=new DataView(T.line.ohi.slice().buffer),o=new DataView(T.line.ohi.buffer);
+  for(let z=1;z<=n;z++){
+    const seen={};line.forEach((q,i)=>{if(zone[i]!==z)return;const x=Math.max(0,Math.min(w-1,q[0]>>2)),y=Math.max(0,Math.min(h-1,q[1]>>2)),was=V[778+y*w+x];if(was&&was<=n)seen[was]=(seen[was]||0)+1});
+    const was=+Object.keys(seen).sort((p,q)=>seen[q]-seen[p])[0]||0;
+    drv().setFloat32(z*4,was?od.getFloat32(was*4,true):1,true);drv().setFloat32((256+z)*4,was?od.getFloat32((256+was)*4,true):1,true);
+    o.setInt32(z*4,was?oo.getInt32(was*4,true):8,true);
+  }
+  T.line.V=N;T.line.dirty=true;T.line.ver++;
+}
+// SCE objects are drawing only; walls that stop cars are in the terrain layer
+let sel=-1,grab=null,sceVer=0;
+function sceInfo(){
+  const d=T.sce||(T.sce=unpack(file('SCE.BPK').data)),v=new DataView(d.buffer),N=d[0],base=1+3152*N,count=d[base],recs=base+1;
+  const get=(id,k)=>v.getInt32(1+3152*id+4*k,true),set=(id,k,x)=>v.setInt32(1+3152*id+4*k,x,true);
+  const points=id=>many(get(id,0),j=>{const z=Math.max(get(id,152+j),1);return [get(id,631)+get(id,2+j)/z,get(id,632)+get(id,77+j)/z]});
+  return {d,v,N,base,count,recs,get,set,points,order:many(N,i=>get(N-1-i,787))};
+}
+function hit(x,y){
+  const o=sceInfo(),side=(a,b)=>(b[0]-a[0])*(y-a[1])-(b[1]-a[1])*(x-a[0]);
+  for(const id of [...o.order].reverse()){
+    const P=o.points(id);
+    for(let n=0;n<o.get(id,1);n++){
+      const [a,b,c]=[231,331,431].map(k=>P[o.get(id,k+n)]);if(!a||!b||!c)continue;
+      const s=[side(a,b),side(b,c),side(c,a)];
+      if(s.every(q=>q>0)||s.every(q=>q<0))return id;
+    }
+  }
+  return -1;
+}
+function shift(id,dx,dy){
+  const o=sceInfo();o.set(id,631,o.get(id,631)+dx);o.set(id,632,o.get(id,632)+dy);
+  for(let i=0;i<o.count;i++){const r=o.recs+44*i;if(o.v.getInt32(r+36,true)!==id)continue;
+    o.v.setInt32(r+12,o.v.getInt32(r+12,true)+dx*256,true);o.v.setInt32(r+16,o.v.getInt32(r+16,true)+dy*256,true)}
+  sceVer++;T.sceEdited=true;
+}
+function duplicate(){
+  const o=sceInfo(),mine=many(o.count,i=>i).filter(i=>o.v.getInt32(o.recs+44*i+36,true)===sel);
+  if(o.N>=255||o.count+mine.length>255)return say('This track can’t hold any more 3D objects.',true);
+  const pix=o.recs+44*o.count,out=new Uint8Array(o.d.length+3152+44*mine.length),v=new DataView(out.buffer);
+  out.set(o.d.subarray(0,o.base));out.set(o.d.subarray(1+3152*sel,1+3152*(sel+1)),o.base);
+  const cnt=o.base+3152;out[cnt]=o.count+mine.length;out.set(o.d.subarray(o.recs,pix),cnt+1);
+  let at=cnt+1+44*o.count;
+  for(const i of mine){out.set(o.d.subarray(o.recs+44*i,o.recs+44*i+44),at);v.setInt32(at+36,o.N,true);at+=44}
+  out.set(o.d.subarray(pix),at);out[0]=o.N+1;
+  // draw order: the copy goes on top of everything else
+  v.setInt32(1+4*787,o.N,true);
+  for(let k=1;k<=o.N;k++)v.setInt32(1+3152*k+4*787,o.get(k-1,787),true);
+  T.sce=out;sel=o.N;shift(sel,40,40);
+}
+function erase(){
+  const o=sceInfo();o.set(sel,0,0);o.set(sel,1,0);
+  for(let k=2;k<631;k++)o.set(sel,k,0);
+  for(let i=0;i<o.count;i++)if(o.v.getInt32(o.recs+44*i+36,true)===sel)o.v.setInt32(o.recs+44*i+36,-1,true);
+  sel=-1;sceVer++;T.sceEdited=true;
+}
+function draw(){
+  const W=S.w,H=S.h,im=ctx.createImageData(W,H),r=rev(),tint=!T.menu&&($('over').checked||tool==='terrain');
+  const lut=Array.from({length:256},(_,i)=>rgb(i));
+  for(let i=0;i<W*H;i++){
+    const o=4*(r?W*H-1-i:i),t=tint&&TINT[S.cterr[i]&15],c=lut[S.cimg[i]];
+    for(let k=0;k<3;k++)im.data[o+k]=t?c[k]*.45+t[k]*.55:c[k];
+    im.data[o+3]=255;
+  }
+  ctx.putImageData(im,0,0);marks();
+}
+// INF: size, zone count, 4 starts (x,y,angle), 16 pickup spots (x,y), 20 spectators (x,y,type,flag)
+const many=(n,f)=>Array.from({length:n},(_,i)=>f(i));
+const OBJECTS=[...many(4,i=>({at:3+i*3,kind:'start',n:i+1})),...many(16,i=>({at:15+i*2,kind:'pickup',n:i+1})),...many(20,i=>({at:47+i*4,kind:'person',n:i+1}))];
+const getI=i=>T.inf.getInt32(i*4,true),setI=(i,v)=>T.inf.setInt32(i*4,v,true);
+const half=o=>o.kind==='person'?8:0;
+const centre=o=>[getI(o.at)+half(o),getI(o.at+1)+half(o)];
+function marks(){
+  const c=$('marks'),g=c.getContext('2d'),z=+$('zoom').value;
+  c.width=S.w*z;c.height=S.h*z;
+  const flip=(x,y)=>rev()?[(S.w-x)*z,(S.h-y)*z]:[x*z,y*z];
+  const l=tool==='move'&&S.sel;
+  if(l){const [x,y]=flip(l.x,l.y),d=rev()?-z:z;g.strokeStyle='#f2b705';g.lineWidth=2;g.strokeRect(x,y,l.w*d,l.h*d)}
+  if(tool==='obj3d'&&sel>=0){const P=sceInfo().points(sel);if(P.length){const X=P.map(q=>q[0]),Y=P.map(q=>q[1]),[a,b]=flip(Math.min(...X),Math.min(...Y)),[c,d]=flip(Math.max(...X),Math.max(...Y));g.strokeStyle='#f2b705';g.lineWidth=2;g.strokeRect(a,b,c-a,d-b)}}
+  if(tool==='speed'&&T.line)drawZones(g,flip);
+  if(tool==='line'&&T.line)drawLine(g,flip);
+  if(T.menu||(!$('objs').checked&&tool!=='objects'))return;
+  g.font='bold 11px sans-serif';g.textAlign='center';g.textBaseline='middle';g.lineWidth=2;g.strokeStyle='#fff';
+  for(const o of OBJECTS){
+    const [x,y]=flip(...centre(o));g.beginPath();
+    if(o.kind==='pickup')g.rect(x-8,y-8,16,16);else g.arc(x,y,9,0,7);
+    g.fillStyle={start:'#2e9e3f',pickup:'#0877b8',person:'#d6338a'}[o.kind];g.fill();g.stroke();g.fillStyle='#fff';g.fillText(o.n,x,y);
+    if(o.kind==='start'){const [u,v]=flip(...nose(o));g.beginPath();g.moveTo(x,y);g.lineTo(u,v);g.stroke();g.beginPath();g.arc(u,v,5,0,7);g.fill();g.stroke()}
+  }
+}
+const zoom=()=>{if(T){for(const c of [map,$('scenery')]){c.style.width=S.w*$('zoom').value+'px';c.style.height=S.h*$('zoom').value+'px'}marks()}};
+// merge a pixel into its left neighbour when their colours are within t; `all` includes your own artwork
+function soften(x,o){
+  if(!o)return x.cimg;
+  const a=x.cimg.slice(),p=T.pals[0];
+  for(let i=1;i<a.length;i++){
+    if(!(i%x.w)||(!o.all&&a[i]!==x.orig[i]))continue;
+    const u=a[i]*3,v=a[i-1]*3;
+    if((p[u]-p[v])**2+(p[u+1]-p[v+1])**2+(p[u+2]-p[v+2])**2<=o.t)a[i]=a[i-1];
+  }
+  return a;
+}
+function current(o){
+  const swap={};
+  if(T.menu){
+    const done={};
+    for(const i in T.slots){const s=T.slots[i],m=ITEMS[i];comp(s);if(!same(s.cimg,s.orig))(done[m.file]||(done[m.file]=whole(m.file).slice())).set(soften(s,o),m.at)}
+    for(const name in done)swap[name]=pack(done[name]);
+  }else{
+    swap['INF.BIN']=T.infData;if(T.drv)swap['DRV.DAT']=T.drv;
+    if(T.sceEdited){if(T.sceKey!==sceVer){T.sceKey=sceVer;T.scePacked=pack(T.sce)}swap['SCE.BPK']=T.scePacked}Object.assign(swap,lineFiles());comp();
+    for(const [key,all,now,was] of [['IMA.BPK',T.ima,soften(S,o),S.orig],['MAS.BPK',T.mas,S.cterr,S.oterr]])
+      if(!same(now,was)){const a=all.slice();a.set(now,778);swap[key]=pack(a)}
+  }
+  return buildBPA(T.bytes,T.files.map(f=>{const k=Object.keys(swap).find(k=>f.name.endsWith(k));return k?{name:f.name,data:swap[k]}:f}));
+}
+const target=()=>T.menu?MENUSIZE:SIZES[T.k];
+function measure(){
+  const {total}=current(),max=target(),left=max-total,ok=T.bytes.length===max;
+  $('meter').value=Math.min(1,total/max);
+  $('save').disabled=!ok;
+  if(!ok)say(`This file isn’t the original size (${max} bytes). Open an original or a working copy.`,true);
+  else if(left<0)say(`${-left} bytes too big. Export will smooth the picture to fit.`,true);
+  else if(T.line&&T.line.dirty&&T.line.skips)say('Your line misses or jumps zones, so laps may not count. Keep it close to the road’s usual order.',true);
+  else say(`${left} bytes to spare.`);
+}
+// originals have no spare room, so find the gentlest smoothing that fits; your working picture is not changed
+function fit(){
+  for(const all of [false,true]){
+    if(current({t:12000,all}).total>target())continue;
+    let lo=0,hi=12000,best;
+    while(hi-lo>8){const t=(lo+hi)>>1;if(current({t,all}).total<=target())hi=t;else lo=t}
+    best=current({t:hi,all});return {out:best.out,all,t:hi};
+  }
+}
+$('save').onclick=()=>{
+  if(!T)return;
+  say('Exporting…');$('save').disabled=true;
+  setTimeout(()=>{
+    const full=current(),r=full.total>target()?fit():{out:full.out,t:0};
+    $('save').disabled=false;
+    if(!r)return say('Too much new detail to fit, even with smoothing. Make imports smaller or remove some 3D copies.',true);
+    const name=T.menu?'MENU.BPA':`TR${T.k}.BPA`;download(r.out,name);
+    say(`Exported ${name} at exactly ${r.out.length} bytes.`+(r.t?(r.all?' Smoothed to fit, including your artwork':' Smoothed untouched areas to fit')+(r.t>600?' quite heavily: check it in the game.':'.'):''),r.t>600);
+  },30);
+};
+function at(e){
+  const r=map.getBoundingClientRect();
+  const x=Math.floor((e.clientX-r.left)*S.w/r.width),y=Math.floor((e.clientY-r.top)*S.h/r.height);
+  return rev()?[S.w-1-x,S.h-1-y]:[x,y];
+}
+function dab(px,py){
+  const s=+$('size').value,r=s/2,x0=px-(s>>1),y0=py-(s>>1),before=S.undo[S.undo.length-1];
+  for(let y=y0;y<y0+s;y++)for(let x=x0;x<x0+s;x++){
+    if(x<0||y<0||x>=S.w||y>=S.h||(s>2&&Math.hypot(x-x0-r+.5,y-y0-r+.5)>r))continue;
+    const i=y*S.w+x;
+    if(tool==='art')S.img[i]=colour;
+    else if(tool==='terrain')S.terr[i]=(S.terr[i]&240)|+$('terr').value;
+    else if(tool==='smooth'){
+      if(x&1&&x>0)S.img[i]=S.img[i-1];
+      for(const l of S.layers){const a=x-l.x,b=y-l.y;if(a>=0&&b>=0&&a<l.w&&b<l.h)(l.soft||(l.soft=new Uint8Array(l.w*l.h)))[b*l.w+a]=1}
+    }
+    else{
+      const sx=x+offset[0],sy=y+offset[1];
+      if(sx<0||sy<0||sx>=S.w||sy>=S.h)continue;
+      S.img[i]=before.img[sy*S.w+sx];S.terr[i]=before.terr[sy*S.w+sx];
+    }
+  }
+}
+map.onpointerdown=e=>{
+  if(!T)return;const [x,y]=at(e);
+  if(e.button===2&&tool!=='line'){colour=S.cimg[y*S.w+x];palette();return}
+  if(e.button!==0&&tool!=='line')return;
+  if(tool==='line'){if(!linePress(x,y,e))return}
+  else if(tool==='speed'){
+    zone=T.line.V[778+(y>>2)*T.line.w+(x>>2)]||0;zonePanel();marks();return;
+  }
+  else if(tool==='obj3d'){
+    sel=hit(x,y);marks();if(sel<0)return;
+    remember();grab=[x,y];
+  }
+  else if(tool==='objects'){
+    const tip=OBJECTS.slice(0,4).find(o=>{const [a,b]=nose(o);return Math.hypot(a-x,b-y)*$('zoom').value<9});
+    if(tip){remember();aim=tip}else{
+    const near=OBJECTS.map(o=>{const [a,b]=centre(o);return {o,d:Math.hypot(a-x,b-y)}}).sort((a,b)=>a.d-b.d)[0];
+    if(near.d*$('zoom').value>14)return;
+    remember();held=near.o;
+    }
+  }else if(tool==='move'){
+    const l=[...S.layers].reverse().find(l=>x>=l.x&&y>=l.y&&x<l.x+l.w&&y<l.y+l.h&&l.solid[(y-l.y)*l.w+x-l.x]);
+    if(!l)return;
+    remember();S.sel=l;drag=[x-l.x,y-l.y];list();marks();
+  }else{
+    if(tool==='clone'){
+      if(e.shiftKey){src=[x,y];offset=null;say('Copy point set. Now paint where it should go.');return}
+      if(!src){say('Shift-click the thing you want to copy first.',true);return}
+      offset=[src[0]-x,src[1]-y];
+    }
+    remember();dab(x,y);comp();draw();
+  }
+  clearTimeout(timer);drawing=true;from=[x,y];map.setPointerCapture(e.pointerId);
+};
+map.onpointermove=e=>{
+  if(!drawing)return;const [x,y]=at(e);
+  if(dot===-2){T.line.finish=[x,y];T.line.finish=onLine().p;marks();return}
+  if(dot>=0){T.line.pts[dot]=[Math.max(0,Math.min(S.w-1,x)),Math.max(0,Math.min(S.h-1,y))];T.line.dirty=true;marks();return}
+  if(aim){const [a,b]=centre(aim);setI(aim.at+2,(Math.round(Math.atan2(a-x,b-y)*48/Math.PI)+96)%96);marks();return}
+  if(grab){shift(sel,x-grab[0],y-grab[1]);grab=[x,y];scenery();marks();return}
+  if(held){
+    const h=half(held);
+    setI(held.at,Math.max(0,Math.min(S.w-1-h*2,x-h)));setI(held.at+1,Math.max(0,Math.min(S.h-1-h*2,y-h)));
+    marks();return;
+  }
+  if(drag){S.sel.x=x-drag[0];S.sel.y=y-drag[1]}
+  else{
+    const n=Math.max(Math.abs(x-from[0]),Math.abs(y-from[1]));
+    for(let i=1;i<=n;i++)dab(Math.round(from[0]+(x-from[0])*i/n),Math.round(from[1]+(y-from[1])*i/n));
+    from=[x,y];
+  }
+  comp();draw();
+};
+map.onpointerup=map.onpointercancel=()=>{if(drawing){if(dot===-2){recut();marks()}drawing=false;held=drag=aim=grab=null;dot=-1;$('save').disabled=true;say('Checking size…');timer=setTimeout(measure,150)}};
+map.oncontextmenu=e=>e.preventDefault();
+$('undo').onclick=()=>{
+  const u=S&&S.undo.pop();if(!u)return;
+  S.img.set(u.img);S.terr.set(u.terr);S.layers=u.layers;S.sel=S.layers[u.sel];if(u.inf)T.infData.set(u.inf);if(T.drv){T.drv.set(u.drv||file('DRV.DAT').data);if(tool==='speed')zonePanel()}if(T.line)Object.assign(T.line,u.line||{finish:null,pts:T.line.home,dirty:false,V:T.line.V0});if(u.sce)T.sce=u.sce;else T.sce=null;T.sceEdited=u.sceEdited;sceVer++;sel=-1;scenery();
+  $('undo').disabled=!S.undo.length;comp();draw();list();measure();
+};
+function setTool(t){tool=t;$('lineopts').hidden=t!=='line';$('speedopts').hidden=t!=='speed';$('objopts').hidden=t!=='obj3d';if(t==='obj3d'&&T&&!T.menu){$('show3d').checked=true;scenery()}if(t==='speed'&&T&&!T.menu){lineData();zonePanel()}if(t==='line'&&T&&!T.menu){lineData();if(!T.line.traced)say('I couldn’t trace this track’s line cleanly. Check the dots before saving.',true)}for(const b of $('tools').children)b.setAttribute('aria-pressed',b.dataset.t===t);if(S)draw()}
+$('pal').onclick=e=>{if(!T)return;const r=e.target.getBoundingClientRect();colour=Math.floor((e.clientY-r.top)*16/r.height)*16+Math.floor((e.clientX-r.left)*16/r.width);palette()};
+$('tools').onclick=e=>{if(e.target.dataset.t)setTool(e.target.dataset.t)};
+$('which').onchange=()=>{pick(+$('which').value);if(S.w<200&&$('zoom').value<4){$('zoom').value='4';zoom()}else if(S.w>200&&$('zoom').value>3){$('zoom').value='2';zoom()}measure()};
+$('layers').onchange=()=>{S.sel=S.layers[+$('layers').value];setTool('move');list()};
+$('scale').onchange=()=>edit(l=>{l.scale=Math.max(5,Math.min(400,+$('scale').value||100));rebuild(l)});
+$('lterr').onchange=()=>edit(l=>l.terr=+$('lterr').value);
+$('turn').onclick=()=>edit(l=>{l.turn++;rebuild(l)});
+$('remove').onclick=()=>edit(l=>S.layers.splice(S.layers.indexOf(l),1));
+$('reset').onclick=()=>{if(!T||!T.line)return;remember();T.line.pts=T.line.home.map(q=>[...q]);T.line.finish=null;T.line.dirty=false;T.line.V=T.line.V0;T.line.ver++;marks();measure()};
+$('hold').onchange=()=>{if(T&&T.line&&T.line.dirty)measure()};
+let moving=false;
+for(const [id,turn] of [['spd',0],['trn',1]]){
+  $(id).oninput=()=>{if(!zone)return;if(!moving){remember();moving=true}drv().setFloat32((turn?256+zone:zone)*4,+$(id).value,true);$(id+'Out').textContent=(+$(id).value).toFixed(2);marks()};
+  $(id).onchange=()=>{moving=false;measure()};
+}
+$('allz').onclick=()=>{if(!zone)return;remember();const a=mult(zone,0),b=mult(zone,1);for(let z=1;z<=T.line.n;z++){drv().setFloat32(z*4,a,true);drv().setFloat32((256+z)*4,b,true)}marks();measure()};
+$('grid').onclick=()=>{if(!T||!T.line)return;remember();grid();$('objs').checked=true;marks();measure()};
+$('recut').onclick=()=>{if(!T||!T.line)return;remember();recut();marks();measure()};
+for(const [id,fn] of [['dup',duplicate],['del',erase]])$(id).onclick=()=>{if(!T||sel<0)return say('Click a 3D object first.',true);remember();fn();scenery();marks();measure()};
+$('size').oninput=()=>$('sizeOut').textContent=$('size').value;
+$('over').onchange=$('objs').onchange=()=>T&&draw();
+$('rev').onchange=()=>{if(T){title();palette();draw();scenery()}};
+$('show3d').onchange=()=>T&&scenery();
+$('zoom').onchange=zoom;
+</script>
